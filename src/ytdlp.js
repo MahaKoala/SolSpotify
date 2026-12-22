@@ -61,9 +61,22 @@ export async function resolveTrack(input) {
 
   const isUrl = /^https?:\/\//i.test(query);
   const target = isUrl ? query : `ytsearch1:${query}`;
-  const info = await runJson([...baseArgs(), '--dump-single-json', target]);
-  const entry = Array.isArray(info.entries) ? info.entries.find(Boolean) : info;
-  if (!entry) throw new Error(`No YouTube result for: ${query}`);
+  const attempts = isUrl ? 2 : 4;
+  let entry = null;
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const info = await runJson([...baseArgs(), '--dump-single-json', target]);
+      entry = Array.isArray(info.entries) ? info.entries.find(Boolean) : info;
+      if (entry) break;
+      lastError = new Error(`No YouTube result for: ${query}`);
+    } catch (error) {
+      lastError = error;
+      entry = null;
+    }
+    if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 1200));
+  }
+  if (!entry) throw lastError ?? new Error(`No YouTube result for: ${query}`);
 
   return {
     title: entry.title ?? 'Unknown title',

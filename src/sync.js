@@ -74,7 +74,12 @@ async function applyState(client, guildId, session, state) {
       session.lastIsPlaying = state.isPlaying;
       if (state.isPlaying) {
         if (!voice.hasCurrent(guildId)) {
-          await startSpotifyTrack(guild, voiceChannel, state);
+          try {
+            await startSpotifyTrack(guild, voiceChannel, state);
+          } catch (error) {
+            session.lastIsPlaying = null;
+            throw error;
+          }
         } else {
           voice.resume(guildId);
         }
@@ -92,7 +97,12 @@ async function applyState(client, guildId, session, state) {
     voice.stop(guildId);
     return;
   }
-  await startSpotifyTrack(guild, voiceChannel, state);
+  try {
+    await startSpotifyTrack(guild, voiceChannel, state);
+  } catch (error) {
+    session.lastTrackId = null;
+    throw error;
+  }
 }
 
 async function startSpotifyTrack(guild, voiceChannel, state) {

@@ -107,10 +107,14 @@ export async function joinChannel(guild, voiceChannel = null) {
     channelId: voiceChannel.id,
     guildId: guild.id,
     adapterCreator: guild.voiceAdapterCreator,
-    selfDeaf: true
+    selfDeaf: true,
+    debug: Boolean(process.env.DEBUG_VOICE)
   });
   state.connection = connection;
   connection.subscribe(ensurePlayer(guild.id, state));
+  if (process.env.DEBUG_VOICE) {
+    connection.on('debug', (message) => console.log(`[voicedebug:${guild.id}] ${message}`));
+  }
   connection.on('stateChange', (oldState, newState) => {
     console.log(`[voice:${guild.id}] connection ${oldState.status} -> ${newState.status}`);
   });

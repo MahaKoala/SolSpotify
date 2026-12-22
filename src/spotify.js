@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { logWarn } from './redact.js';
 
 const API_BASE = 'https://api.spotify.com/v1';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -45,10 +46,10 @@ function spotifyError(response, data, fallback) {
 export function friendlySpotifyError(error) {
   const message = error?.message ?? String(error);
   if (/No active device/i.test(message)) {
-    return 'Spotify has no active device. Open Spotify on your phone or computer, press play once, then try again.';
+    return 'Spotify has no active device. Open Spotify, choose the SolSpotify speaker, then try again.';
   }
   if (error?.status === 401 || /token|invalid_grant/i.test(message)) {
-    return 'Spotify login is missing, expired, or invalid. Re-run "npm run auth" and update SPOTIFY_REFRESH_TOKEN.';
+    return 'Spotify Web API login is missing, expired, or invalid. Re-run the optional Web API auth flow and update SPOTIFY_REFRESH_TOKEN.';
   }
   if (error?.status === 403) {
     return `Spotify refused the request (needs Premium or a missing permission): ${message}`;
@@ -59,7 +60,7 @@ export function friendlySpotifyError(error) {
 export async function getUserAccessToken() {
   if (userToken && Date.now() < userToken.expiresAt - 60_000) return userToken.accessToken;
   if (!config.spotifyRefreshToken) {
-    throw new Error('SPOTIFY_REFRESH_TOKEN is not set. Run "npm run auth" first.');
+    throw new Error('SPOTIFY_REFRESH_TOKEN is not set.');
   }
   const { response, data } = await fetchJson(TOKEN_URL, {
     method: 'POST',
@@ -79,10 +80,7 @@ export async function getUserAccessToken() {
   }
   if (data.refresh_token && data.refresh_token !== config.spotifyRefreshToken) {
     config.spotifyRefreshToken = data.refresh_token;
-    console.warn(
-      '[spotify] Spotify rotated the refresh token. Update SPOTIFY_REFRESH_TOKEN in .env to:',
-      data.refresh_token
-    );
+    logWarn('[spotify] Spotify rotated the refresh token. Update SPOTIFY_REFRESH_TOKEN in .env; the new value is not printed.');
   }
   userToken = {
     accessToken: data.access_token,
@@ -123,19 +121,6 @@ async function userApi(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-export async function getTrack(trackId) {
-  const accessToken = await getAppAccessToken();
-  const { response, data } = await fetchJson(`${API_BASE}/tracks/${encodeURIComponent(trackId)}`, {
-    headers: { Authorization: `Bearer ${accessToken}` }
-  });
-  if (!response.ok) throw spotifyError(response, data, 'Spotify track lookup failed');
-  return {
-    id: data.id,
-    name: data.name,
-    artists: (data.artists ?? []).map((artist) => artist.name)
-  };
-}
-
 export async function getPlayerState() {
   const data = await userApi('/me/player/currently-playing');
   const item = data?.item;
@@ -148,36 +133,4 @@ export async function getPlayerState() {
     progressMs: data.progress_ms ?? 0,
     deviceName: data.device?.name ?? null
   };
-}
-
-export async function setSpotifyPlaying(playing) {
-  await userApi(`/me/player/${playing ? 'play' : 'pause'}`, { method: 'PUT' });
-}
-
-export async function skipSpotifyTrack() {
-  await userApi('/me/player/next', { method: 'POST' });
-}
-
-export async function previousSpotifyTrack() {
-  await userApi('/me/player/previous', { method: 'POST' });
-}
-
-export async function setSpotifyVolume(percent) {
-  const clamped = Math.min(100, Math.max(0, Math.round(percent)));
-  await userApi(`/me/player/volume?volume_percent=${clamped}`, { method: 'PUT' });
-}
-
-export async function searchSpotifyTrack(query) {
-  const data = await userApi(`/search?q=${encodeURIComponent(query)}&type=track&limit=1`);
-  const track = data?.tracks?.items?.[0];
-  if (!track) return null;
-  return {
-    uri: track.uri,
-    name: track.name,
-    artists: (track.artists ?? []).map((artist) => artist.name)
-  };
-}
-
-export async function playSpotifyUri(uri) {
-  await userApi('/me/player/play', { method: 'PUT', body: { uris: [uri] } });
 }

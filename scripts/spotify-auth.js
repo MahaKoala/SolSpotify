@@ -1,140 +1,84 @@
-import crypto from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { buildGoLibrespotConfig, parseAuthPrompt } from '../src/connect.js';
+import { loadConfig } from '../src/config.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const envPath = path.join(rootDir, '.env');
-dotenv.config({ path: envPath });
+dotenv.config({ path: path.join(rootDir, '.env') });
+const cfg = loadConfig();
 
-const clientId = process.env.SPOTIFY_CLIENT_ID;
-const clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
-const redirectUri = process.env.SPOTIFY_REDIRECT_URI || 'http://127.0.0.1:8888/callback';
+mkdirSync(cfg.librespotConfigDir, { recursive: true, mode: 0o700 });
+writeFileSync(
+  path.join(cfg.librespotConfigDir, 'config.yml'),
+  buildGoLibrespotConfig({
+    deviceName: cfg.deviceName,
+    apiPort: cfg.librespotApiPort,
+    bitrate: cfg.bitrate
+  }),
+  { mode: 0o600 }
+);
 
-if (!clientId || !clientSecret) {
-  console.error('Missing SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET. Put them in .env first.');
-  process.exit(1);
-}
+console.log('Starting go-librespot device pairing for a headless VPS.');
+console.log(`Device name: ${cfg.deviceName}`);
+console.log(`Config dir: ${cfg.librespotConfigDir}`);
+console.log('Open the Spotify pair URL printed below on your phone or computer. LAN discovery is not required.\n');
 
-const scopes = (process.env.SPOTIFY_SCOPES || 'user-read-currently-playing user-modify-playback-state').trim();
-const redirect = new URL(redirectUri);
-const state = crypto.randomBytes(12).toString('hex');
-
-const authorizeParams = new URLSearchParams({
-  response_type: 'code',
-  client_id: clientId,
-  scope: scopes,
-  redirect_uri: redirectUri,
-  state
+const child = spawn(cfg.librespotPath, ['--config_dir', cfg.librespotConfigDir], {
+  stdio: ['ignore', 'ignore', 'pipe']
 });
-// Spotify rejects "+" as a scope separator, so encode spaces as %20.
-const authorizeUrl = `https://accounts.spotify.com/authorize?${authorizeParams.toString().replace(/\+/g, '%20')}`;
 
-console.log('\n1. Make sure this exact Redirect URI is saved in your Spotify app settings:');
-console.log(`   ${redirectUri}\n`);
-console.log('2. Open this URL in a browser and approve access (or just type http://127.0.0.1:8888 in the address bar):\n');
-console.log(authorizeUrl);
-console.log('\n   Short link: http://127.0.0.1:8888/go\n');
-console.log('\nWaiting for the callback...');
+let paired = false;
+const started = Date.now();
 
-function saveRefreshToken(refreshToken) {
-  const line = `SPOTIFY_REFRESH_TOKEN=${refreshToken}`;
-  if (existsSync(envPath)) {
-    const contents = readFileSync(envPath, 'utf8');
-    if (/^SPOTIFY_REFRESH_TOKEN=.*$/m.test(contents)) {
-      writeFileSync(envPath, contents.replace(/^SPOTIFY_REFRESH_TOKEN=.*$/m, line));
-    } else {
-      writeFileSync(envPath, `${contents.trimEnd()}\n${line}\n`);
-    }
-    console.log(`Saved the refresh token to ${envPath}.`);
-  } else {
-    console.log('\nAdd this line to your .env file:\n');
-    console.log(line);
-  }
-}
-
-function finish(exitCode) {
-  setTimeout(() => {
-    server.close();
-    server.closeAllConnections?.();
-    process.exit(exitCode);
-  }, 750);
-}
-
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
-  if (url.pathname === '/' || url.pathname === '/go') {
-    res.writeHead(302, { Location: authorizeUrl }).end('Redirecting to Spotify...');
-    return;
-  }
-  if (url.pathname !== redirect.pathname) {
-    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
-    return;
-  }
-  const error = url.searchParams.get('error');
-  const code = url.searchParams.get('code');
-  const returnedState = url.searchParams.get('state');
-  console.log(
-    `[auth] callback request: code=${code ? 'present' : 'missing'} error=${error ?? 'none'} state=${returnedState ?? 'missing'}`
-  );
-
-  if (!code && !error) {
-    res
-      .writeHead(400, { 'Content-Type': 'text/plain' })
-      .end('No authorization code in this request. Open the authorize URL printed in the terminal.');
-    return;
-  }
-  if (error || !code) {
-    res.writeHead(400, { 'Content-Type': 'text/plain' }).end(`Spotify returned an error: ${error ?? 'no code'}`);
-    console.error(`\nSpotify returned an error: ${error ?? 'no code'}. Check that the Redirect URI matches exactly.`);
-    finish(1);
-    return;
-  }
-  if (returnedState !== state) {
-    res
-      .writeHead(400, { 'Content-Type': 'text/plain' })
-      .end('State mismatch. Open the newest authorize URL from the terminal again.');
-    console.error(
-      `\nState mismatch (got state=${returnedState ?? 'missing'}, expected ${state}). Still waiting; open the authorize URL from the terminal again.`
-    );
-    return;
-  }
-
+async function pollAuth() {
   try {
-    const response = await fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: redirectUri
-      }).toString()
-    });
-    const data = await response.json();
-    if (!response.ok || !data.refresh_token) {
-      throw new Error(data.error_description || data.error || `HTTP ${response.status}`);
+    const response = await fetch(`http://127.0.0.1:${cfg.librespotApiPort}/status`);
+    if (response.status === 200) {
+      const data = await response.json();
+      if (data?.username) {
+        paired = true;
+        console.log(`\nPaired as Spotify user ${data.username}. Credentials cached in ${cfg.librespotConfigDir}.`);
+        child.kill('SIGTERM');
+        process.exit(0);
+      }
     }
-    res.writeHead(200, { 'Content-Type': 'text/plain' }).end('Success! You can close this tab and return to the terminal.');
-    console.log('\nSpotify authorization complete.');
-    saveRefreshToken(data.refresh_token);
-    finish(0);
-  } catch (err) {
-    res.writeHead(500, { 'Content-Type': 'text/plain' }).end(`Token exchange failed: ${err.message}`);
-    console.error(`\nToken exchange failed: ${err.message}`);
-    finish(1);
+  } catch {
+    // API not up yet
+  }
+  if (!paired && Date.now() - started < 10 * 60 * 1000) {
+    setTimeout(pollAuth, 1500);
+  }
+}
+
+child.stderr.on('data', (chunk) => {
+  const lines = String(chunk).split(/\r?\n/).filter(Boolean);
+  for (const line of lines) {
+    const prompt = parseAuthPrompt(line);
+    if (prompt) {
+      console.log(`Visit: ${prompt.url}`);
+      console.log(`Code:  ${prompt.code}`);
+    } else if (!/token|credential|authorization/i.test(line)) {
+      console.log(line);
+    }
   }
 });
 
-server.on('error', (err) => {
-  console.error(`Could not start the local callback server on ${redirect.host}: ${err.message}`);
-  console.error('Is another copy of this script running, or is port 8888 busy?');
+child.on('error', (error) => {
+  console.error(`Could not start go-librespot (${cfg.librespotPath}): ${error.message}`);
   process.exit(1);
 });
 
-const listenHost = redirect.hostname === 'localhost' ? '127.0.0.1' : redirect.hostname;
-server.listen(Number(redirect.port || 80), listenHost);
+child.on('close', (code) => {
+  if (!paired) {
+    console.error(`go-librespot exited before pairing completed (code ${code}).`);
+    if (!existsSync(path.join(cfg.librespotConfigDir, 'state.json'))) {
+      console.error('No cached credentials were written.');
+    }
+    process.exit(code || 1);
+  }
+});
+
+setTimeout(pollAuth, 1000);

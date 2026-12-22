@@ -1,25 +1,20 @@
 import { EmbedBuilder, MessageFlags, REST, Routes, SlashCommandBuilder } from 'discord.js';
-import { config, spotifyReady } from './config.js';
+import { config } from './config.js';
+import { actorFromInteraction, authorizeControl, isPublicCommand } from './permissions.js';
 import {
-  friendlySpotifyError,
-  getPlayerState,
-  playSpotifyUri,
-  previousSpotifyTrack,
-  searchSpotifyTrack,
-  setSpotifyPlaying,
-  setSpotifyVolume,
-  skipSpotifyTrack
-} from './spotify.js';
-import { disableSync, enableSync, isSyncEnabled } from './sync.js';
-import { resolveTrack } from './ytdlp.js';
-import * as voice from './voice.js';
+  connectSupervisor,
+  getCombinedStatus,
+  getVolume,
+  joinAndPlay,
+  leaveGuild,
+  reconnect,
+  setVolume
+} from './session.js';
+import { logInfo } from './redact.js';
 
-const SPOTIFY_NOT_READY =
-  'Spotify is not configured yet. Put SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in .env, run "npm run auth", then restart the bot.';
-
-function formatDuration(seconds) {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return 'live';
-  const total = Math.max(0, Math.round(seconds));
+function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'live';
+  const total = Math.max(0, Math.round(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const secs = total % 60;
@@ -30,51 +25,23 @@ function formatDuration(seconds) {
 
 export function buildCommands() {
   return [
-    new SlashCommandBuilder().setName('join').setDescription('Join your current voice channel'),
-    new SlashCommandBuilder().setName('leave').setDescription('Disconnect, clear the queue, and turn Spotify sync off'),
+    new SlashCommandBuilder().setName('join').setDescription('Join your voice channel and play Spotify Connect audio'),
+    new SlashCommandBuilder().setName('leave').setDescription('Disconnect from the voice channel'),
+    new SlashCommandBuilder().setName('status').setDescription('Show Spotify Connect, voice, and track status'),
     new SlashCommandBuilder()
-      .setName('play')
-      .setDescription('Play a song from YouTube (search text, YouTube URL, or Spotify track link)')
-      .addStringOption((option) =>
-        option.setName('query').setDescription('Song name, YouTube URL, or Spotify track link').setRequired(true)
+      .setName('volume')
+      .setDescription('Set Discord playback volume')
+      .addIntegerOption((option) =>
+        option.setName('percent').setDescription('Volume from 0 to 100').setRequired(true).setMinValue(0).setMaxValue(100)
       ),
-    new SlashCommandBuilder().setName('pause').setDescription('Pause Discord playback'),
-    new SlashCommandBuilder().setName('resume').setDescription('Resume Discord playback'),
-    new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
-    new SlashCommandBuilder().setName('stop').setDescription('Stop playback and clear the queue'),
-    new SlashCommandBuilder().setName('queue').setDescription('Show the current track and the queue'),
-    new SlashCommandBuilder()
-      .setName('sync')
-      .setDescription('Mirror your Spotify playback into Discord (control the bot from the Spotify app)')
-      .addStringOption((option) =>
-        option
-          .setName('state')
-          .setDescription('Turn Spotify sync on or off')
-          .setRequired(true)
-          .addChoices({ name: 'on', value: 'on' }, { name: 'off', value: 'off' })
-      ),
+    new SlashCommandBuilder().setName('reconnect').setDescription('Restart Spotify Connect and rejoin voice if possible'),
     new SlashCommandBuilder()
       .setName('spotify')
-      .setDescription('Control your Spotify playback from Discord')
-      .addSubcommand((sub) => sub.setName('status').setDescription('Show what is playing on Spotify'))
-      .addSubcommand((sub) => sub.setName('pause').setDescription('Pause Spotify'))
-      .addSubcommand((sub) => sub.setName('resume').setDescription('Resume Spotify'))
-      .addSubcommand((sub) => sub.setName('next').setDescription('Next track on Spotify'))
-      .addSubcommand((sub) => sub.setName('previous').setDescription('Previous track on Spotify'))
-      .addSubcommand((sub) =>
-        sub
-          .setName('play')
-          .setDescription('Search Spotify and play a track')
-          .addStringOption((option) => option.setName('query').setDescription('Song to play on Spotify').setRequired(true))
-      )
-      .addSubcommand((sub) =>
-        sub
-          .setName('volume')
-          .setDescription('Set Spotify volume')
-          .addIntegerOption((option) =>
-            option.setName('percent').setDescription('Volume from 0 to 100').setRequired(true).setMinValue(0).setMaxValue(100)
-          )
-      ),
+      .setDescription('Control the SolSpotify Connect speaker')
+      .addSubcommand((sub) => sub.setName('pause').setDescription('Pause Spotify Connect playback'))
+      .addSubcommand((sub) => sub.setName('resume').setDescription('Resume Spotify Connect playback'))
+      .addSubcommand((sub) => sub.setName('next').setDescription('Skip to the next track'))
+      .addSubcommand((sub) => sub.setName('previous').setDescription('Go to the previous track')),
     new SlashCommandBuilder().setName('help').setDescription('How to use this bot')
   ].map((command) => command.toJSON());
 }
@@ -84,10 +51,10 @@ export async function registerCommands(client) {
   const body = buildCommands();
   if (config.guildId) {
     await rest.put(Routes.applicationGuildCommands(client.user.id, config.guildId), { body });
-    console.log(`[commands] Registered ${body.length} slash commands in guild ${config.guildId}.`);
+    logInfo(`[commands] Registered ${body.length} slash commands in guild ${config.guildId}.`);
   } else {
     await rest.put(Routes.applicationCommands(client.user.id), { body });
-    console.log(
+    logInfo(
       `[commands] Registered ${body.length} global slash commands. This can take up to an hour to show up; set GUILD_ID in .env for instant registration while testing.`
     );
   }
@@ -95,24 +62,12 @@ export async function registerCommands(client) {
 
 function getVoiceChannel(interaction) {
   const guild = interaction.guild;
-  if (!guild) {
-    console.log('[debug] interaction has no cached guild:', interaction.guildId);
-    return null;
-  }
+  if (!guild) return null;
   const voiceState = guild.voiceStates.cache.get(interaction.user.id);
   if (voiceState?.channel) return voiceState.channel;
   const member = guild.members.resolve(interaction.user.id);
   if (member?.voice?.channel) return member.voice.channel;
-  console.log('[debug] voice channel not found for', interaction.user.id, JSON.stringify({
-    guildId: guild.id,
-    voiceStatesSize: guild.voiceStates.cache.size,
-    voiceStates: [...guild.voiceStates.cache.values()].map((state) => ({ id: state.id, channelId: state.channelId })),
-    memberCached: Boolean(member),
-    memberVoiceChannelId: member?.voice?.channelId ?? null,
-    interactionMemberType: interaction.member?.constructor?.name ?? null,
-    interactionMemberVoiceChannelId: interaction.member?.voice?.channelId ?? null
-  }));
-  return null;
+  return interaction.member?.voice?.channel ?? null;
 }
 
 async function replyError(interaction, content) {
@@ -133,27 +88,25 @@ async function replyError(interaction, content) {
 
 export async function handleInteraction(interaction) {
   if (!interaction.isChatInputCommand()) return;
-  console.log(`[commands] /${interaction.commandName} from ${interaction.user.id} in guild ${interaction.guildId ?? 'none'} (guilds cached: ${interaction.client.guilds.cache.size})`);
+  logInfo(
+    `[commands] /${interaction.commandName} from ${interaction.user.id} in guild ${interaction.guildId ?? 'none'}`
+  );
   try {
+    if (!isPublicCommand(interaction.commandName)) {
+      const auth = authorizeControl(actorFromInteraction(interaction), config);
+      if (!auth.ok) return replyError(interaction, auth.reason);
+    }
     switch (interaction.commandName) {
       case 'join':
         return await handleJoin(interaction);
       case 'leave':
         return await handleLeave(interaction);
-      case 'play':
-        return await handlePlay(interaction);
-      case 'pause':
-        return await handlePause(interaction);
-      case 'resume':
-        return await handleResume(interaction);
-      case 'skip':
-        return await handleSkip(interaction);
-      case 'stop':
-        return await handleStop(interaction);
-      case 'queue':
-        return await handleQueue(interaction);
-      case 'sync':
-        return await handleSync(interaction);
+      case 'status':
+        return await handleStatus(interaction);
+      case 'volume':
+        return await handleVolume(interaction);
+      case 'reconnect':
+        return await handleReconnect(interaction);
       case 'spotify':
         return await handleSpotify(interaction);
       case 'help':
@@ -162,7 +115,7 @@ export async function handleInteraction(interaction) {
         return;
     }
   } catch (error) {
-    console.error(`[commands] /${interaction.commandName} failed:`, error);
+    logInfo(`[commands] /${interaction.commandName} failed: ${error.message}`);
     await replyError(interaction, `Something went wrong: ${error.message}`);
   }
 }
@@ -170,174 +123,105 @@ export async function handleInteraction(interaction) {
 async function handleJoin(interaction) {
   const voiceChannel = getVoiceChannel(interaction);
   if (!voiceChannel) return replyError(interaction, 'Join a voice channel first.');
-  await voice.joinChannel(interaction.guild, voiceChannel);
-  return interaction.reply({ content: `Joined **${voiceChannel.name}**.`, flags: MessageFlags.Ephemeral });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await joinAndPlay(interaction.guild, voiceChannel);
+  const connect = connectSupervisor.getStatus();
+  const pairHint = connect.authPrompt
+    ? `\nSpotify pairing needed: open ${connect.authPrompt.url} and enter code ${connect.authPrompt.code}.`
+    : '';
+  return interaction.editReply(
+    `Joined **${voiceChannel.name}**. Select **${config.deviceName}** in Spotify Connect and press play.${pairHint}`
+  );
 }
 
 async function handleLeave(interaction) {
-  const guildId = interaction.guild.id;
-  const left = voice.leave(guildId);
-  const syncWasOn = disableSync(guildId);
-  if (!left && !syncWasOn) {
+  const left = leaveGuild(interaction.guild.id);
+  if (!left) {
     return interaction.reply({ content: 'I was not connected.', flags: MessageFlags.Ephemeral });
   }
-  return interaction.reply({ content: 'Left the voice channel and turned Spotify sync off.', flags: MessageFlags.Ephemeral });
+  return interaction.reply({ content: 'Left the voice channel.', flags: MessageFlags.Ephemeral });
 }
 
-async function handlePlay(interaction) {
-  const voiceChannel = getVoiceChannel(interaction);
-  if (!voiceChannel) return replyError(interaction, 'Join a voice channel first.');
-  const query = interaction.options.getString('query', true);
-  await interaction.deferReply();
-  try {
-    const resolved = await resolveTrack(query);
-    const track = { ...resolved, requestedBy: interaction.user.username };
-    const { started } = await voice.playTrack(interaction.guild, voiceChannel, track);
-    if (started) return interaction.editReply(`Now playing **${track.title}**`);
-    const position = voice.getStatus(interaction.guild.id).queue.length;
-    return interaction.editReply(`Added **${track.title}** to the queue (position ${position}).`);
-  } catch (error) {
-    return interaction.editReply(`Could not play that: ${error.message}`);
+async function handleStatus(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const status = await getCombinedStatus(interaction.guild.id);
+  const embed = new EmbedBuilder().setTitle('SolSpotify').setColor(0x1db954);
+  const connect = status.connect;
+  const lines = [
+    `Voice: ${status.voice.connected ? status.voice.connectionStatus : 'disconnected'}`,
+    `Spotify Connect process: ${connect.running ? 'running' : 'stopped'}`,
+    `Authenticated: ${connect.authenticated ? 'yes' : 'no'}`,
+    `Device: ${connect.deviceName}`,
+    `Discord volume: ${Math.round(status.volume * 100)}%`
+  ];
+  if (connect.authPrompt) {
+    lines.push(`Pairing: ${connect.authPrompt.url} (code ${connect.authPrompt.code})`);
   }
+  if (connect.track) {
+    lines.push(
+      `${connect.paused ? 'Paused' : 'Playing'}: **${connect.track.name}** - ${connect.track.artists.join(', ')} (${formatDuration(connect.track.positionMs)} / ${formatDuration(connect.track.durationMs)})`
+    );
+  } else {
+    lines.push('Nothing is playing on the Connect speaker.');
+  }
+  embed.setDescription(lines.join('\n'));
+  return interaction.editReply({ embeds: [embed] });
 }
 
-async function handlePause(interaction) {
-  const ok = voice.pause(interaction.guild.id);
-  return interaction.reply({ content: ok ? 'Paused.' : 'Nothing is playing.', flags: MessageFlags.Ephemeral });
-}
-
-async function handleResume(interaction) {
-  const ok = voice.resume(interaction.guild.id);
-  return interaction.reply({ content: ok ? 'Resumed.' : 'Nothing is paused.', flags: MessageFlags.Ephemeral });
-}
-
-async function handleSkip(interaction) {
-  const ok = voice.skip(interaction.guild.id);
-  return interaction.reply({ content: ok ? 'Skipped.' : 'Nothing is playing.', flags: MessageFlags.Ephemeral });
-}
-
-async function handleStop(interaction) {
-  const ok = voice.stop(interaction.guild.id);
+async function handleVolume(interaction) {
+  const percent = interaction.options.getInteger('percent', true);
+  const volume = setVolume(percent / 100);
   return interaction.reply({
-    content: ok ? 'Stopped and cleared the queue.' : 'Nothing is playing.',
+    content: `Discord volume set to ${Math.round(volume * 100)}%.`,
     flags: MessageFlags.Ephemeral
   });
 }
 
-async function handleQueue(interaction) {
-  const guildId = interaction.guild.id;
-  const status = voice.getStatus(guildId);
-  const embed = new EmbedBuilder().setTitle('Playback').setColor(0x1db954);
-  if (status.current) {
-    embed.setDescription(
-      [
-        `**Now ${status.paused ? 'paused' : 'playing'}:** ${status.current.title} (${formatDuration(status.current.durationSeconds)})`,
-        `Requested by ${status.current.requestedBy}`
-      ].join('\n')
-    );
-  } else {
-    embed.setDescription(status.connected ? 'Nothing is playing.' : 'Not connected to a voice channel.');
-  }
-  if (status.queue.length > 0) {
-    const upcoming = status.queue
-      .slice(0, 10)
-      .map((track, index) => `${index + 1}. ${track.title} (${formatDuration(track.durationSeconds)})`)
-      .join('\n');
-    const extra = status.queue.length > 10 ? `\n...and ${status.queue.length - 10} more` : '';
-    embed.addFields({ name: `Up next (${status.queue.length})`, value: upcoming + extra });
-  }
-  if (isSyncEnabled(guildId)) embed.setFooter({ text: 'Spotify sync is ON' });
-  return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-}
-
-async function handleSync(interaction) {
-  if (!spotifyReady) return replyError(interaction, SPOTIFY_NOT_READY);
-  const state = interaction.options.getString('state', true);
-  const guildId = interaction.guild.id;
-  if (state === 'off') {
-    disableSync(guildId);
-    return interaction.reply({
-      content: 'Spotify sync is off. I will only play what you queue with /play.',
-      flags: MessageFlags.Ephemeral
-    });
-  }
-  const voiceChannel = getVoiceChannel(interaction);
-  if (!voiceChannel) return replyError(interaction, 'Join a voice channel first, then run /sync on.');
+async function handleReconnect(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  await voice.joinChannel(interaction.guild, voiceChannel);
-  enableSync(guildId, voiceChannel.id);
+  const voiceChannel = getVoiceChannel(interaction);
+  await reconnect(interaction.guild, voiceChannel);
   return interaction.editReply(
-    'Spotify sync is on. Play, pause, or skip on any Spotify device and I will follow within a few seconds.'
+    voiceChannel
+      ? `Restarted Spotify Connect and rejoined **${voiceChannel.name}**.`
+      : 'Restarted Spotify Connect. Join a voice channel and run /join to resume Discord playback.'
   );
 }
 
 async function handleSpotify(interaction) {
-  if (!spotifyReady) return replyError(interaction, SPOTIFY_NOT_READY);
   const sub = interaction.options.getSubcommand(true);
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    switch (sub) {
-      case 'status': {
-        const state = await getPlayerState();
-        if (!state) return interaction.editReply('Nothing is playing on Spotify right now.');
-        const device = state.deviceName ? ` on ${state.deviceName}` : '';
-        const syncNote = isSyncEnabled(interaction.guild.id) ? '\nSpotify sync is ON in this server.' : '';
-        return interaction.editReply(
-          `${state.isPlaying ? 'Playing' : 'Paused'}: **${state.trackName}** - ${state.artists.join(', ')}${device}${syncNote}`
-        );
-      }
-      case 'pause':
-        await setSpotifyPlaying(false);
-        return interaction.editReply('Paused Spotify.');
-      case 'resume':
-        await setSpotifyPlaying(true);
-        return interaction.editReply('Resumed Spotify.');
-      case 'next':
-        await skipSpotifyTrack();
-        return interaction.editReply('Skipped to the next Spotify track.');
-      case 'previous':
-        await previousSpotifyTrack();
-        return interaction.editReply('Went back to the previous Spotify track.');
-      case 'play': {
-        const query = interaction.options.getString('query', true);
-        const track = await searchSpotifyTrack(query);
-        if (!track) return interaction.editReply(`Could not find "${query}" on Spotify.`);
-        await playSpotifyUri(track.uri);
-        return interaction.editReply(`Playing on Spotify: **${track.name}** - ${track.artists.join(', ')}`);
-      }
-      case 'volume': {
-        const percent = interaction.options.getInteger('percent', true);
-        await setSpotifyVolume(percent);
-        return interaction.editReply(`Spotify volume set to ${percent}%.`);
-      }
-      default:
-        return interaction.editReply('Unknown Spotify subcommand.');
-    }
+    if (sub === 'pause') await connectSupervisor.playerCommand('/player/pause');
+    else if (sub === 'resume') await connectSupervisor.playerCommand('/player/resume');
+    else if (sub === 'next') await connectSupervisor.playerCommand('/player/next');
+    else if (sub === 'previous') await connectSupervisor.playerCommand('/player/prev');
+    else return interaction.editReply('Unknown Spotify subcommand.');
+    return interaction.editReply(`Spotify Connect: ${sub} sent.`);
   } catch (error) {
-    return interaction.editReply(friendlySpotifyError(error));
+    return interaction.editReply(error.message);
   }
 }
 
 async function handleHelp(interaction) {
   const embed = new EmbedBuilder()
-    .setTitle('Spotify-controlled music bot')
+    .setTitle('SolSpotify')
     .setColor(0x1db954)
     .setDescription(
       [
-        '**Control from Spotify (the main feature)**',
-        '1. Join a voice channel.',
-        '2. Run `/sync on`.',
-        '3. Open Spotify on any device and play, pause, or skip. The bot follows along in Discord within a few seconds.',
-        '4. `/sync off` stops mirroring.',
+        'This bot is a Spotify Connect speaker. Audio comes straight from Spotify, not YouTube.',
         '',
-        '**Control from Discord**',
-        '`/play` search YouTube or paste a YouTube / Spotify track link',
-        '`/pause` `/resume` `/skip` `/stop` `/queue`',
-        '`/join` `/leave`',
-        '`/spotify status|pause|resume|next|previous|play|volume` controls your Spotify account itself',
+        `1. Pair the VPS once if asked, then select **${config.deviceName}** in the Spotify app.`,
+        '2. Join a Discord voice channel and run `/join`.',
+        '3. Play, pause, skip, and seek from Spotify. Discord stays in sync with the Connect stream.',
         '',
-        'Audio is matched and streamed from YouTube; Spotify provides the controls and track list, not the audio.'
+        '`/join` `/leave` `/status` `/volume` `/reconnect`',
+        '`/spotify pause|resume|next|previous`',
+        '',
+        'Control commands are limited to configured user IDs, role IDs, or Manage Server.'
       ].join('\n')
     );
   return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }
+
+export { getVolume };

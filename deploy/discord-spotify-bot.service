@@ -1,5 +1,5 @@
 [Unit]
-Description=Spotify-controlled Discord music bot
+Description=Spotify Connect Discord music bot
 After=network-online.target
 Wants=network-online.target
 
@@ -8,11 +8,16 @@ Type=simple
 User=bot
 WorkingDirectory=/opt/discord-spotify-bot
 EnvironmentFile=/opt/discord-spotify-bot/.env
+Environment=LIBRESPOT_CONFIG_DIR=/opt/discord-spotify-bot/data/go-librespot
 ExecStart=/usr/bin/node src/index.js
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/discord-spotify-bot/data
+StateDirectory=solspotify
 
 [Install]
 WantedBy=multi-user.target

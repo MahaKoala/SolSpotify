@@ -1,7 +1,11 @@
 import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function optional(name) {
-  const value = process.env[name];
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function optional(env, name) {
+  const value = env[name];
   return value === undefined || value === '' ? null : value;
 }
 
@@ -10,20 +14,43 @@ function clamp(value, min, max, fallback) {
   return Math.min(max, Math.max(min, value));
 }
 
-export const config = {
-  discordToken: optional('DISCORD_TOKEN'),
-  guildId: optional('GUILD_ID'),
-  spotifyClientId: optional('SPOTIFY_CLIENT_ID'),
-  spotifyClientSecret: optional('SPOTIFY_CLIENT_SECRET'),
-  spotifyRefreshToken: optional('SPOTIFY_REFRESH_TOKEN'),
-  spotifyRedirectUri: optional('SPOTIFY_REDIRECT_URI') ?? 'http://127.0.0.1:8888/callback',
-  volume: clamp(Number(process.env.VOLUME ?? 0.8), 0, 1, 0.8),
-  spotifyPollMs: clamp(Number(process.env.SPOTIFY_POLL_MS ?? 5000), 2000, 600000, 5000),
-  ytdlpPath: optional('YTDLP_PATH') ?? 'yt-dlp',
-  ffmpegPath: optional('FFMPEG_PATH') ?? 'ffmpeg',
-  ytdlpJsRuntime: optional('YTDLP_JS_RUNTIME') ?? 'node',
-  ytdlpExtraArgs: (optional('YTDLP_EXTRA_ARGS') ?? '').split(/\s+/).filter(Boolean)
-};
+export function parseIdList(value) {
+  if (value == null || value === '') return [];
+  return String(value)
+    .split(/[\s,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function loadConfig(env = process.env) {
+  return {
+    discordToken: optional(env, 'DISCORD_TOKEN'),
+    guildId: optional(env, 'GUILD_ID'),
+    allowedUserIds: parseIdList(optional(env, 'ALLOWED_USER_IDS')),
+    allowedRoleIds: parseIdList(optional(env, 'ALLOWED_ROLE_IDS')),
+    spotifyClientId: optional(env, 'SPOTIFY_CLIENT_ID'),
+    spotifyClientSecret: optional(env, 'SPOTIFY_CLIENT_SECRET'),
+    spotifyRefreshToken: optional(env, 'SPOTIFY_REFRESH_TOKEN'),
+    spotifyRedirectUri: optional(env, 'SPOTIFY_REDIRECT_URI') ?? 'http://127.0.0.1:8888/callback',
+    volume: clamp(Number(env.VOLUME ?? 0.8), 0, 1, 0.8),
+    deviceName: optional(env, 'SPOTIFY_DEVICE_NAME') ?? 'SolSpotify',
+    bitrate: [96, 160, 320].includes(Number(env.SPOTIFY_BITRATE)) ? Number(env.SPOTIFY_BITRATE) : 320,
+    librespotPath: optional(env, 'LIBRESPOT_PATH') ?? 'go-librespot',
+    librespotConfigDir: optional(env, 'LIBRESPOT_CONFIG_DIR') ?? path.join(rootDir, 'data', 'go-librespot'),
+    librespotApiPort: clamp(Number(env.LIBRESPOT_API_PORT ?? 3678), 1024, 65535, 3678),
+    ffmpegPath: optional(env, 'FFMPEG_PATH') ?? 'ffmpeg',
+    debugVoice: optional(env, 'DEBUG_VOICE') === '1'
+  };
+}
+
+export function validateConfig(cfg) {
+  if (!cfg.discordToken) {
+    throw new Error('DISCORD_TOKEN is missing. Copy .env.example to .env and fill it in.');
+  }
+  return cfg;
+}
+
+export const config = loadConfig();
 
 export const spotifyReady = Boolean(
   config.spotifyClientId && config.spotifyClientSecret && config.spotifyRefreshToken

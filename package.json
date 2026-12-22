@@ -1,0 +1,22 @@
+{
+  "name": "discord-spotify-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Discord music bot whose playback is driven by your Spotify account",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "auth": "node scripts/spotify-auth.js",
+    "check": "node --check src/index.js && node --check src/commands.js && node --check src/config.js && node --check src/spotify.js && node --check src/sync.js && node --check src/voice.js && node --check src/ytdlp.js && node --check scripts/spotify-auth.js"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.18.0",
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "opusscript": "^0.0.8",
+    "tweetnacl": "^1.0.3"
+  }
+}

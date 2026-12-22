@@ -1,8 +1,16 @@
 # Session notes - 2026-12-21 / 2026-12-22
 
 Working notes from building, deploying and debugging the Spotify-controlled Discord music bot,
-plus the investigation into using the Diva music bot as a playback backend. No secrets, host
-addresses or credentials are recorded here on purpose (see `.env.example` for the variable list).
+plus the Diva investigation and the Diva-bridge playback backend. No secrets, host addresses or
+credentials are recorded here on purpose (see `.env.example` for the variable list).
+
+## 0. Branches and ownership
+
+- `main` - shared baseline (code before the Diva bridge).
+- `main-sol` - this work (the SpotifyBot branch). The VPS checkout tracks `main-sol`.
+- `main-mo` - reserved for another AI working in a different direction.
+- Each branch is meant to be fully functional on its own; merge the preferred one into `main`
+  later.
 
 ## 1. What the bot is
 
@@ -12,9 +20,13 @@ Node.js 20+ bot (`discord.js` v14, `@discordjs/voice` 0.19.x) that:
   `GET /me/player/currently-playing` (5 s default, `SPOTIFY_POLL_MS`) and reacts to
   track change / play / pause transitions.
 - Controls Spotify from Discord: `/spotify status|pause|resume|next|previous|play|volume`.
-- Also plays YouTube directly: `/play <query|url|spotify track link>` using `yt-dlp` + `ffmpeg`
-  (Ogg Opus 48 kHz stereo, 128 kbps), with `/join`, `/leave`, `/pause`, `/resume`, `/skip`,
-  `/stop`, `/queue`, `/help`.
+- Plays audio through one of two backends:
+  - **Local** (default): `/play <query|url|spotify track link>` and Spotify sync are streamed by
+    the bot itself via `yt-dlp` + `ffmpeg` (Ogg Opus 48 kHz stereo, 128 kbps), with `/join`,
+    `/leave`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/help`.
+  - **Diva bridge** (`DIVA_COOKIE` set): the Diva music bot (`divabot.xyz`, app id
+    `911040188325691413`) joins the voice channel and plays the audio while this bot forwards
+    Spotify changes and slash commands to it. See section 5 and `docs/DIVA_BRIDGE.md`.
 
 OAuth scopes requested by `npm run auth`: `user-read-currently-playing user-modify-playback-state`
 (`scripts/spotify-auth.js`; encodes spaces as `%20`, since `+` was rejected with `invalid_scope`).
@@ -26,17 +38,17 @@ The script serves `http://127.0.0.1:8888/callback` and also redirects from `http
 | Path | Purpose |
 | --- | --- |
 | `src/index.js` | Entry point: login, slash-command registration, guild join/leave logging, shutdown |
-| `src/commands.js` | Slash command definitions + handlers (voice channel resolved via `guild.voiceStates.cache`) |
-| `src/voice.js` | Voice connection, AudioPlayer, queue, stream lifecycle (Ogg Opus pipeline) |
-| `src/ytdlp.js` | `yt-dlp` search/resolve (`resolveTrack`, 4 retries for searches) and audio stream spawn (`spawnAudioStream`) |
+| `src/commands.js` | Slash command definitions + handlers; forwards to Diva when Diva mode is active |
+| `src/voice.js` | Local backend: voice connection, AudioPlayer, queue, stream lifecycle |
+| `src/ytdlp.js` | `yt-dlp` search/resolve (`resolveTrack`, 4 retries for searches) and audio stream spawn |
 | `src/spotify.js` | Spotify Web API client, token refresh, friendly error messages |
-| `src/sync.js` | Spotify polling loop, per-guild sync sessions, maps Spotify state to voice/queue actions |
+| `src/sync.js` | Spotify polling loop, per-guild sync sessions, maps Spotify state to backend actions |
+| `src/diva.js` | Diva bridge: encrypted GraphQL client, msgpack Socket.IO gateway client, action helpers |
 | `src/config.js` | `.env` parsing (`dotenv`) |
 | `deploy/install-vps.sh` | One-shot Ubuntu/Debian installer |
 | `deploy/discord-spotify-bot.service` | systemd unit (User=bot, WorkingDirectory/EnvironmentFile `/opt/discord-spotify-bot`) |
 | `scripts/spotify-auth.js` | Local OAuth helper that writes `SPOTIFY_REFRESH_TOKEN` into `.env` |
-
-Repo commits: `1d31a06` initial import, `eb299ac` DAVE voice support + playback hardening.
+| `docs/DIVA_BRIDGE.md` | Technical documentation of the Diva bridge protocol and implementation |
 
 ## 3. Deployment
 
@@ -50,12 +62,12 @@ Repo commits: `1d31a06` initial import, `eb299ac` DAVE voice support + playback 
   `DISCORD_TOKEN`, `GUILD_ID` (instant guild command registration), `SPOTIFY_CLIENT_ID`,
   `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REFRESH_TOKEN`, `SPOTIFY_REDIRECT_URI`. Optional:
   `VOLUME`, `SPOTIFY_POLL_MS`, `YTDLP_PATH`, `FFMPEG_PATH`, `YTDLP_JS_RUNTIME` (default `node`),
-  `YTDLP_EXTRA_ARGS`, `DEBUG_VOICE=1`.
-- Update flow on the VPS:
-  `git fetch --depth 1 origin main && git reset --hard FETCH_HEAD && npm ci --omit=dev &&
+  `YTDLP_EXTRA_ARGS`, `DIVA_COOKIE`, `DIVA_BOT_ID`, `DIVA_GATEWAY_URL`, `DEBUG_VOICE=1`.
+- Update flow on the VPS (tracks `main-sol`):
+  `git fetch --depth 1 origin main-sol && git reset --hard FETCH_HEAD && npm ci --omit=dev &&
   systemctl restart discord-spotify-bot`.
 - Startup log should show `[bot] Logged in as ...`, `[commands] Registered 11 slash commands`,
-  `[sync] Watching Spotify playback every 5000 ms.`
+  `[sync] Watching Spotify playback every 5000 ms (backend: local|diva).`
 
 ## 4. Issues hit during live testing and fixes
 
@@ -88,18 +100,18 @@ Repo commits: `1d31a06` initial import, `eb299ac` DAVE voice support + playback 
    - SoundCloud fallback (`scsearch1:`): official uploads are 30 s previews and many tracks are
      DRM-protected.
    - Per yt-dlp guidance for late 2026 (bot-gating happens before PO tokens; both wiki POT
-     providers are considered broken), the reliable fix is a `cookies.txt` from a logged-in
-     (burner) YouTube account via the "Get cookies.txt LOCALLY" extension. Not done yet.
-   - `resolveTrack` now retries searches up to 4 times (`yt-dlp` `--js-runtimes node` by default),
+     providers are considered broken), the reliable local fix would be a `cookies.txt` from a
+     logged-in (burner) YouTube account via the "Get cookies.txt LOCALLY" extension. Not done;
+     the Diva bridge replaces the local backend instead.
+   - `resolveTrack` retries searches up to 4 times (`yt-dlp` `--js-runtimes node` by default),
      and `sync.js` resets `lastTrackId`/`lastIsPlaying` on failure so the next poll retries.
 7. Voice diagnostics: `DEBUG_VOICE=1` enables `@discordjs/voice` debug logging on the connection.
-   (The ESM build `dist/index.mjs` is what is loaded; CJS `dist/index.js` is unused. Temporary
-   console.log patches applied to `node_modules` for debugging were removed by `npm ci`.)
+   (The ESM build `dist/index.mjs` is what is loaded; CJS `dist/index.js` is unused.)
 
-## 5. Diva investigation (Discord app `911040188325691413`)
+## 5. Diva investigation and bridge
 
-Goal: understand how Diva (`divabot.xyz`) plays music, and see if it can be driven to play the
-track currently playing on Spotify.
+Goal: understand how Diva (`divabot.xyz`) plays music, and make it play the track currently
+playing on Spotify.
 
 ### How Diva plays music
 
@@ -115,90 +127,70 @@ track currently playing on Spotify.
 - The **Spotify account linking** on Diva's dashboard (Discord Connections -> Spotify -> Connect)
   only unlocks playing your public Spotify playlists (`/spotify` command) and premium
   `/defaultplaylist` + `/autoplay`. There is **no built-in live "follow my Spotify playback"**
-  feature.
-- No public HTTP API is documented; status/web pages are Next.js apps.
+  feature and no documented public API.
 
-### Diva web player protocol (reverse-engineered from the Next.js bundles)
+### Diva web player protocol (reverse-engineered)
 
-`https://divabot.xyz/webplayer` is a remote control for a Diva bot in a guild:
+`https://divabot.xyz/webplayer` is a remote control for a Diva bot in a guild. Full technical
+details are in `docs/DIVA_BRIDGE.md`; summary:
 
-1. **Login**: NextAuth Discord OAuth on `divabot.xyz` (`/login`, popup at `/auth/popup`), giving
-   a browser session cookie. `POST /api/auth/db-session` returns 401 `"Not authenticated"`
-   without it.
-2. **GraphQL API**: `POST https://divabot.xyz/api/v3` with `credentials: include`; plain requests
-   are rejected with `400 {"error":"Encrypted requests required"}`. The client:
-   - keeps `sessionId` (random sha256) and `secret = sha256(sessionId + "client-secret")` (or a
-     server-issued token from the Discord Activity login flow),
-   - builds body `{query, variables, operationName}` -> JSON -> AES-256-CBC (PKCS#7) with
-     key `sha256(secret + ":" + sessionId + ":" + timeBucket36)` where
-     `timeBucket36 = (300000 * floor(ts/300000)).toString(36)`, random 16-byte IV hex, and
-     `s = sha256(sessionId + ts).slice(0, 8)`,
-   - wraps `{pad1, data, flags, iv, pad2, timestamp, sig, pad3, version}` as protobuf
-     (`EncryptedRequest`), XORs the encoded bytes with `sha256(sessionId + ":xor-layer")`, and
-     posts with `Content-Type: application/x-protobuf` + `X-Session-Id: <sessionId>`
-     (`Authorization: Bearer ...` + `X-Diva-Session` only inside Discord Activity).
-   - Responses are the same envelope (`EncryptedResponse`), XOR-decoded then AES-decrypted.
-   - Useful query: `query GetWSToken { wsToken { token expiresAt } }`. Other ops seen:
-     `GET_PLAYER_STATE`, `GET_QUEUE`, `GET_GUILD_WEBPLAYER_INFO`, `LAVALINK_SEARCH`,
-     `LAVALINK_SEARCH_WITH_SOURCE`, `LAVALINK_LOAD_PLAYLIST`, `SEARCH`, `GET_SESSION`.
-3. **Gateway**: Socket.IO (`socket.io-client` v4, auth callback returns `{ token: wsToken }`) to
-   `https://load-balancer-01.divabot.xyz` (or per-bot `socket2451.divabot.xyz` for Diva 1).
-   Client emits event `msg` with `{ botId, guildId, action, ...params }`, and `leave`
-   `{ botId, guildId }`. Server emits `msg` with `{ botId, guildId, type, payload }`
-   (e.g. `state`, `autoplay`, `notification`). `connect_error` messages include `unauthorized`,
-   `too_many_connections`, `too_many_connections_for_user`.
-   Actions observed in the web player:
-   `status`, `get_state`, `join {voiceChannelId}`, `play`, `pause`, `stop`, `skip`, `previous`,
-   `play_now {query}`, `add_track {query | tracks[], playFirst, source}`, `add_playlist {query}`,
-   `remove_track {index}`, `play_now_index {index}`, `reorder_queue {from,to}`, `clear_queue`,
-   `volume {volume}`, `seek {position}`, `shuffle`, `loop {loopMode}`, `autoplay`,
-   `set_filter`, `set_equalizer`, `recreate_player`, `change_voice_region`.
-   `query` can be a song name or a link; Diva resolves it server-side.
+1. **Login**: NextAuth Discord OAuth on `divabot.xyz`, giving the browser cookies `diva_session`
+   and `__Secure-next-auth.session-token` (`POST /api/auth/db-session` returns
+   `401 "Not authenticated"` without them).
+2. **Encrypted GraphQL**: `POST https://divabot.xyz/api/v3` with the cookies; plain requests get
+   `400 {"error":"Encrypted requests required"}`. Bodies are JSON GraphQL encrypted with
+   AES-256-CBC (key derived from a per-session secret/sessionId/time bucket), wrapped in an
+   `EncryptedRequest` protobuf and XORed with `sha256(sessionId + ":xor-layer")`.
+   `query GetWSToken { wsToken { token expiresAt } }` returns a JWE gateway token (~15 min).
+3. **Socket.IO gateway**: `https://load-balancer-01.divabot.xyz` (engine.io v4) with
+   `auth: { token }` and **a custom msgpack parser**: Socket.IO packets are MessagePack binary
+   frames, not JSON text (a standard parser gets the transport closed right after CONNECT).
+   Client emits `msg` `{ botId, guildId, action, ...params }`; server emits `msg`
+   `{ botId, guildId, type, payload }` (`type` = `player_state`, `status`, `notification`).
+   Actions include `join {voiceChannelId}`, `play_now {query}`, `add_track`, `play`, `pause`,
+   `stop`, `skip`, `previous`, `volume`, `seek`, `shuffle`, `loop`, `autoplay`, `set_filter`,
+   `set_equalizer`, `remove_track`, `play_now_index`, `reorder_queue`, `clear_queue`, `status`,
+   `get_state`, `recreate_player`, `change_voice_region`.
 
-### Proposed "Diva bridge" for Spotify sync
+### Diva bridge (implemented in `src/diva.js`)
 
-- Our bot remains the Spotify watcher/controller but stops streaming audio itself:
-  - `/sync on` (while the user is in a voice channel): send Diva `join {voiceChannelId}` for the
-    configured `DIVA_BOT_ID` (default `911040188325691413`).
-  - On Spotify track change: send `play_now {query: "https://open.spotify.com/track/<id>"}`
-    (fallback `"<artists> - <name>"` for local/null ids). Diva resolves/streams the track on its
-    own infrastructure.
-  - Spotify pause/resume -> `pause` / `play`; skip -> `skip`; stop -> `stop`.
-  - `/pause`, `/resume`, `/skip`, `/stop` in Discord can forward the same actions when Diva mode
-    is active; `/queue` can read Diva's state from `get_state` messages.
-- Config to add: session cookie (`DIVA_COOKIE`), `DIVA_BOT_ID`, `DIVA_GUILD_ID` (defaults to
-  `GUILD_ID`), optional gateway URL override.
-- Notes: unofficial integration against Diva's web player protocol; can break if Diva changes it.
-  The session cookie must stay in `.env` only.
+- `DIVA_COOKIE` in `.env` enables Diva mode. The bot then routes sync and voice commands to Diva
+  instead of `src/voice.js`; SpotifyBot itself stays out of the voice channel and Diva is the only
+  bot in the channel.
+- `/sync on` / `/join` -> Diva `join { voiceChannelId }`.
+- Spotify track change -> Diva `play_now { query: "https://open.spotify.com/track/<id>" }`
+  (fallback `"<artists> - <name>"`); Spotify pause/resume -> `pause`/`play`; pause on new track ->
+  `stop`.
+- `/play`, `/pause`, `/resume`, `/skip`, `/stop` forward to Diva; `/queue` renders the latest
+  Diva `player_state` message (current track + queue, "Source: Diva").
+- Verified: `play_now` with `https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT` made Diva
+  play "Never Gonna Give You Up"; the deployed VPS logged
+  `[sync] Watching Spotify playback every 5000 ms (backend: diva)` and
+  `[diva:<guild>] Connected to voice channel` after `/join`.
 
 ## 6. Current status (end of session)
 
-- Bot deployed and active on the VPS (`discord-spotify-bot.service`), logged in, 11 slash commands
-  registered in the guild, Spotify polling working, voice connection reaches `ready` with DAVE.
-- Local copy on the dev PC is stopped (to avoid two gateway sessions).
-- Direct playback from the VPS is still blocked by YouTube bot-gating (WARP egress blocked too).
-- Diva bot is invited to the server and connected to the same voice channel as SpotifyBot. The
-  Diva web player was logged in only inside the Discord app (embedded), so no `divabot.xyz`
-  cookie was found in the browser (Firefox profile `ojzqj1v9.default-release` cookies.sqlite has
-  no `divabot` rows).
+- Branch `main-sol` contains the bot + local backend + Diva bridge + docs.
+- VPS deployed from `main-sol` (commit `0dd002e`), service active, Diva mode enabled
+  (`DIVA_COOKIE` in `.env` on the VPS). Local copy on the dev PC is stopped.
+- Diva bot is in the server, connected to the voice channel, and responds to the bridge (`join`
+  and `play_now` tested). Spotify polling works.
+- Open item: end-to-end verification of Spotify -> Diva sync in Discord (play/pause/skip) was
+  paused by the user; no further VPS changes were made after the bridge deploy.
 
 ### Next steps
 
-1. Log in to `https://divabot.xyz/webplayer` in a normal **Firefox** window (not Private, not the
-   Discord app) and authorize with Discord. Cookie DB on the dev PC (plaintext `moz_cookies.value`):
-   `C:\Users\solan\AppData\Roaming\Mozilla\Firefox\Profiles\ojzqj1v9.default-release\cookies.sqlite`.
-2. Extract the `divabot.xyz` session cookie, verify `POST /api/auth/db-session` and encrypted
-   `GET_WS_TOKEN`, then connect to the gateway and test `get_state` / `join` / `play_now`.
-3. Implement `src/diva.js` (encrypted GraphQL client + Socket.IO gateway client) and wire it into
-   `src/sync.js` / `src/commands.js` behind a Diva mode flag; store cookie in `.env`.
-4. Push, deploy (`git fetch/reset` + `npm ci` + restart), and verify Spotify -> Diva sync
-   end to end (track change, pause, resume, skip).
-5. Optional fallback: YouTube `cookies.txt` (burner account, `--cookies` in `YTDLP_EXTRA_ARGS`)
-   would make direct streaming work again.
+1. Test `/sync on` while Spotify is playing; confirm Diva switches tracks, pauses/resumes/skips
+   with Spotify, and `/queue`, `/pause`, `/resume`, `/skip`, `/stop` forward correctly.
+2. Keep the `DIVA_COOKIE` session fresh (re-login at `https://divabot.xyz/webplayer` if the logs
+   show `unauthorized` / GraphQL 401).
+3. Optional local-backend fallback: YouTube `cookies.txt` (burner account) via
+   `YTDLP_EXTRA_ARGS=--cookies ...` if direct streaming is preferred again.
+4. When ready, compare `main-sol` with `main-mo` and merge the chosen branch into `main`.
 
 ## 7. Security notes
 
 - `.env`, cookies, bot/Spotify tokens and SSH keys are never committed (`.gitignore` covers
-  `.env`; keep any cookie files outside the repo).
+  `.env`; `DIVA_COOKIE` lives only in `.env`).
 - Credentials shared in chat during setup (Discord bot token, Spotify client secret, GitHub PAT,
   VPS SSH key) should be rotated once the work is verified.

@@ -2,15 +2,18 @@
 
 A Discord voice music bot that is **driven by your Spotify account**. Play, pause, or skip on any Spotify device (phone, desktop, web) and the bot mirrors it in your Discord voice channel within a few seconds. You can also control your Spotify playback from Discord.
 
-Spotify is the remote control and track list. The actual audio is matched and streamed from YouTube (via `yt-dlp` + `ffmpeg`) because Spotify does not allow bots to stream its audio.
+Spotify is the remote control and track list. Spotify does not allow bots to stream its audio, so playback runs on one of two backends:
+
+- **Local (default):** the bot streams audio itself, matched on YouTube via `yt-dlp` + `ffmpeg`.
+- **Diva bridge (optional):** the bot forwards every action to the Diva music bot (`divabot.xyz`) through its web-player gateway. Useful when YouTube bot-gates the server's IP. See [Diva bridge](#diva-bridge-optional-playback-backend) and [`docs/DIVA_BRIDGE.md`](docs/DIVA_BRIDGE.md).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `/sync on` / `/sync off` | Mirror your Spotify playback into the voice channel you are in (the main feature) |
-| `/join` / `/leave` | Connect / disconnect (`/leave` also turns sync off) |
-| `/play <query>` | Play from YouTube: search text, YouTube URL, or Spotify track link |
+| `/join` / `/leave` | Connect / disconnect (`/leave` also turns sync off). In Diva mode `/join` asks Diva to join your channel |
+| `/play <query>` | Play a song: search text, YouTube URL, or Spotify track link (local stream, or via Diva in Diva mode) |
 | `/pause` `/resume` `/skip` `/stop` `/queue` | Control Discord playback |
 | `/spotify status` | Show what is playing on Spotify |
 | `/spotify pause` `/resume` `/next` `/previous` | Control Spotify itself |
@@ -26,6 +29,7 @@ Spotify is the remote control and track list. The actual audio is matched and st
 - Enabling `/sync on` while a song is already playing starts from the beginning of that song (not from Spotify's current position).
 - `/play` still works independently; the next Spotify track change replaces whatever `/play` queued.
 - Playback is checked every `SPOTIFY_POLL_MS` (default 5 seconds).
+- When Diva mode is active (see below), "the bot" above means Diva: SpotifyBot stays out of the voice channel and forwards the actions to Diva.
 
 ## Requirements
 
@@ -148,6 +152,14 @@ web-player gateway:
 - Spotify pause / resume -> Diva `pause` / `play`
 - `/play`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue` are forwarded to Diva (source shown as "Diva")
 
+How it behaves in Diva mode:
+
+- SpotifyBot stays out of the voice channel; Diva is the only bot in the channel and plays the audio.
+- `/sync on` sends Diva `join {voiceChannelId}`; each Spotify track change sends `play_now` with the Spotify track link, so Diva resolves the exact track on its own infrastructure.
+- Spotify pause/resume/skip and `/pause` `/resume` `/skip` `/stop` are forwarded as Diva actions; `/queue` renders Diva's player state (source shown as "Diva").
+- The local YouTube streaming code remains in place and is used automatically when `DIVA_COOKIE` is not set.
+- Technical details of the protocol are in [`docs/DIVA_BRIDGE.md`](docs/DIVA_BRIDGE.md); session history is in [`docs/SESSION_NOTES_2026-12-22.md`](docs/SESSION_NOTES_2026-12-22.md).
+
 Setup:
 1. Invite Diva (`911040188325691413`) to your server and make sure it can play in your voice channel.
 2. Log in at `https://divabot.xyz/webplayer` in a normal browser (Discord OAuth).
@@ -173,6 +185,9 @@ updating if Diva changes it.
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Override if not on `PATH` |
 | `YTDLP_JS_RUNTIME` | `node` | Passed to `--js-runtimes`. Use `deno`, `node:/usr/bin/node`, or `none` |
 | `YTDLP_EXTRA_ARGS` | - | Extra arguments for every yt-dlp call |
+| `DIVA_COOKIE` | - | Cookie header of a logged-in `divabot.xyz` web-player session; setting it enables Diva mode |
+| `DIVA_BOT_ID` | `911040188325691413` | Diva application ID that should join/play |
+| `DIVA_GATEWAY_URL` | `https://load-balancer-01.divabot.xyz` | Diva socket.io gateway |
 
 ## Troubleshooting
 
@@ -183,6 +198,9 @@ updating if Diva changes it.
 - **`[startup] yt-dlp not found` / `ffmpeg not found`**: install them or set `YTDLP_PATH` / `FFMPEG_PATH`.
 - **`Token refresh failed` / `invalid_grant`**: re-run `npm run auth` and restart.
 - **Bot disconnected by Discord** (channel deleted, kicked): run `/join` or `/sync on` again.
+- **YouTube bot-gating from a VPS**: either configure Diva mode (`DIVA_COOKIE`, see Diva bridge) or provide a burner-account `cookies.txt` via `YTDLP_EXTRA_ARGS=--cookies /opt/ytdlp/cookies.txt`. A Cloudflare WARP SOCKS proxy (`--proxy socks5h://127.0.0.1:40000`) was also tried and is unreliable (its egress IP got blocked too).
+- **Diva mode errors (`Diva is not configured`, gateway `unauthorized`, `Timed out connecting to the Diva gateway`)**: the `DIVA_COOKIE` session expired or was copied incorrectly. Log in again at `https://divabot.xyz/webplayer`, copy the fresh `divabot.xyz` cookies into `DIVA_COOKIE`, restart the bot; check logs for `[diva] ...` lines.
+- **`/queue` says "No player state from Diva yet"**: Diva has not sent a state message yet; run `/join` or `/sync on` while in the voice channel and confirm Diva is in the same channel.
 - **`npm install` fails building native modules**: not expected here; the bot uses pure-JS `opusscript` and `tweetnacl`, no build tools needed.
 
 ## Limitations
@@ -192,3 +210,4 @@ updating if Diva changes it.
 - Podcasts/episodes and local files are not mirrored.
 - One Spotify account (the one you authorized) drives sync and `/spotify` commands.
 - Intended for personal/friend-server use; don't run it as a public bot.
+- Diva mode: the bridge is unofficial and depends on Diva's current web-player protocol/API; if Diva changes it the bridge can break. Audio is streamed by Diva (which resolves the Spotify track link on its servers) and Diva's own limits/premium rules apply. The `DIVA_COOKIE` session must be refreshed if it expires.

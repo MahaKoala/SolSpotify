@@ -22,7 +22,10 @@ export const config = {
   ytdlpPath: optional('YTDLP_PATH') ?? 'yt-dlp',
   ffmpegPath: optional('FFMPEG_PATH') ?? 'ffmpeg',
   ytdlpJsRuntime: optional('YTDLP_JS_RUNTIME') ?? 'node',
-  ytdlpExtraArgs: (optional('YTDLP_EXTRA_ARGS') ?? '').split(/\s+/).filter(Boolean)
+  ytdlpExtraArgs: (optional('YTDLP_EXTRA_ARGS') ?? '').split(/\s+/).filter(Boolean),
+  divaCookie: optional('DIVA_COOKIE'),
+  divaBotId: optional('DIVA_BOT_ID') ?? '911040188325691413',
+  divaGatewayUrl: optional('DIVA_GATEWAY_URL') ?? 'https://load-balancer-01.divabot.xyz'
 };
 
 export const spotifyReady = Boolean(
@@ -30,3 +33,5 @@ export const spotifyReady = Boolean(
 );
 
 export const spotifyAppReady = Boolean(config.spotifyClientId && config.spotifyClientSecret);
+
+export const divaReady = Boolean(config.divaCookie);

@@ -1,5 +1,6 @@
 import { EmbedBuilder, MessageFlags, REST, Routes, SlashCommandBuilder } from 'discord.js';
-import { config, spotifyReady } from './config.js';
+import { config, divaReady, spotifyReady } from './config.js';
+import * as diva from './diva.js';
 import {
   friendlySpotifyError,
   getPlayerState,
@@ -170,6 +171,11 @@ export async function handleInteraction(interaction) {
 async function handleJoin(interaction) {
   const voiceChannel = getVoiceChannel(interaction);
   if (!voiceChannel) return replyError(interaction, 'Join a voice channel first.');
+  if (divaReady) {
+    await diva.ensureConnected(interaction.guild.id);
+    await diva.join(interaction.guild.id, voiceChannel.id);
+    return interaction.reply({ content: `Asked Diva to join **${voiceChannel.name}**.`, flags: MessageFlags.Ephemeral });
+  }
   await voice.joinChannel(interaction.guild, voiceChannel);
   return interaction.reply({ content: `Joined **${voiceChannel.name}**.`, flags: MessageFlags.Ephemeral });
 }
@@ -178,10 +184,22 @@ async function handleLeave(interaction) {
   const guildId = interaction.guild.id;
   const left = voice.leave(guildId);
   const syncWasOn = disableSync(guildId);
-  if (!left && !syncWasOn) {
+  let divaStopped = false;
+  if (divaReady) {
+    try {
+      await diva.stop(guildId);
+      divaStopped = true;
+    } catch (error) {
+      console.error('[commands] could not stop Diva:', error.message);
+    }
+  }
+  if (!left && !syncWasOn && !divaStopped) {
     return interaction.reply({ content: 'I was not connected.', flags: MessageFlags.Ephemeral });
   }
-  return interaction.reply({ content: 'Left the voice channel and turned Spotify sync off.', flags: MessageFlags.Ephemeral });
+  return interaction.reply({
+    content: divaReady ? 'Stopped Diva and turned Spotify sync off.' : 'Left the voice channel and turned Spotify sync off.',
+    flags: MessageFlags.Ephemeral
+  });
 }
 
 async function handlePlay(interaction) {
@@ -189,6 +207,20 @@ async function handlePlay(interaction) {
   if (!voiceChannel) return replyError(interaction, 'Join a voice channel first.');
   const query = interaction.options.getString('query', true);
   await interaction.deferReply();
+  if (divaReady) {
+    try {
+      const guildId = interaction.guild.id;
+      await diva.ensureConnected(guildId);
+      if (diva.getStatus(guildId)?.sameVc !== true) {
+        await diva.join(guildId, voiceChannel.id);
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+      await diva.playNow(guildId, query);
+      return interaction.editReply(`Asked Diva to play **${query}**.`);
+    } catch (error) {
+      return interaction.editReply(`Could not play that via Diva: ${error.message}`);
+    }
+  }
   try {
     const resolved = await resolveTrack(query);
     const track = { ...resolved, requestedBy: interaction.user.username };
@@ -202,21 +234,37 @@ async function handlePlay(interaction) {
 }
 
 async function handlePause(interaction) {
+  if (divaReady) {
+    await diva.pause(interaction.guild.id);
+    return interaction.reply({ content: 'Paused.', flags: MessageFlags.Ephemeral });
+  }
   const ok = voice.pause(interaction.guild.id);
   return interaction.reply({ content: ok ? 'Paused.' : 'Nothing is playing.', flags: MessageFlags.Ephemeral });
 }
 
 async function handleResume(interaction) {
+  if (divaReady) {
+    await diva.play(interaction.guild.id);
+    return interaction.reply({ content: 'Resumed.', flags: MessageFlags.Ephemeral });
+  }
   const ok = voice.resume(interaction.guild.id);
   return interaction.reply({ content: ok ? 'Resumed.' : 'Nothing is paused.', flags: MessageFlags.Ephemeral });
 }
 
 async function handleSkip(interaction) {
+  if (divaReady) {
+    await diva.skip(interaction.guild.id);
+    return interaction.reply({ content: 'Skipped.', flags: MessageFlags.Ephemeral });
+  }
   const ok = voice.skip(interaction.guild.id);
   return interaction.reply({ content: ok ? 'Skipped.' : 'Nothing is playing.', flags: MessageFlags.Ephemeral });
 }
 
 async function handleStop(interaction) {
+  if (divaReady) {
+    await diva.stop(interaction.guild.id);
+    return interaction.reply({ content: 'Stopped Diva playback.', flags: MessageFlags.Ephemeral });
+  }
   const ok = voice.stop(interaction.guild.id);
   return interaction.reply({
     content: ok ? 'Stopped and cleared the queue.' : 'Nothing is playing.',
@@ -226,6 +274,7 @@ async function handleStop(interaction) {
 
 async function handleQueue(interaction) {
   const guildId = interaction.guild.id;
+  if (divaReady) return replyDivaQueue(interaction, guildId);
   const status = voice.getStatus(guildId);
   const embed = new EmbedBuilder().setTitle('Playback').setColor(0x1db954);
   if (status.current) {
@@ -250,6 +299,36 @@ async function handleQueue(interaction) {
   return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }
 
+async function replyDivaQueue(interaction, guildId) {
+  const embed = new EmbedBuilder().setTitle('Playback').setColor(0x1db954);
+  const state = diva.getPlayerState(guildId);
+  if (state?.currentTrack) {
+    const track = state.currentTrack;
+    const durationSeconds = typeof track.duration === 'number' ? track.duration / 1000 : null;
+    embed.setDescription(
+      [
+        `**Now ${state.playing ? 'playing' : 'paused'}:** ${track.title} - ${track.author ?? 'Unknown'} (${formatDuration(durationSeconds)})`,
+        'Source: Diva'
+      ].join('\n')
+    );
+    const queue = Array.isArray(state.queue) ? state.queue : [];
+    if (queue.length > 0) {
+      const upcoming = queue
+        .slice(0, 10)
+        .map((item, index) => `${index + 1}. ${item.title}${item.author ? ` - ${item.author}` : ''}`)
+        .join('\n');
+      const extra = queue.length > 10 ? `\n...and ${queue.length - 10} more` : '';
+      embed.addFields({ name: `Up next (${queue.length})`, value: upcoming + extra });
+    }
+  } else {
+    embed.setDescription(
+      diva.isConnected() ? 'No player state from Diva yet. Start a song or run /sync on.' : 'Diva gateway is not connected yet.'
+    );
+  }
+  if (isSyncEnabled(guildId)) embed.setFooter({ text: 'Spotify sync is ON' });
+  return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+}
+
 async function handleSync(interaction) {
   if (!spotifyReady) return replyError(interaction, SPOTIFY_NOT_READY);
   const state = interaction.options.getString('state', true);
@@ -264,10 +343,21 @@ async function handleSync(interaction) {
   const voiceChannel = getVoiceChannel(interaction);
   if (!voiceChannel) return replyError(interaction, 'Join a voice channel first, then run /sync on.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  await voice.joinChannel(interaction.guild, voiceChannel);
+  if (divaReady) {
+    try {
+      await diva.ensureConnected(guildId);
+      await diva.join(guildId, voiceChannel.id);
+    } catch (error) {
+      return interaction.editReply(`Could not connect to Diva: ${error.message}`);
+    }
+  } else {
+    await voice.joinChannel(interaction.guild, voiceChannel);
+  }
   enableSync(guildId, voiceChannel.id);
   return interaction.editReply(
-    'Spotify sync is on. Play, pause, or skip on any Spotify device and I will follow within a few seconds.'
+    divaReady
+      ? 'Spotify sync is on (Diva mode). Play, pause, or skip on any Spotify device and Diva will follow within a few seconds.'
+      : 'Spotify sync is on. Play, pause, or skip on any Spotify device and I will follow within a few seconds.'
   );
 }
 
@@ -336,7 +426,9 @@ async function handleHelp(interaction) {
         '`/join` `/leave`',
         '`/spotify status|pause|resume|next|previous|play|volume` controls your Spotify account itself',
         '',
-        'Audio is matched and streamed from YouTube; Spotify provides the controls and track list, not the audio.'
+        divaReady
+          ? 'Playback engine: Diva bridge is active; Discord commands and Spotify sync are forwarded to Diva.'
+          : 'Audio is matched and streamed from YouTube; Spotify provides the controls and track list, not the audio.'
       ].join('\n')
     );
   return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });

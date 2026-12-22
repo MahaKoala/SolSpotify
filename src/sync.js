@@ -1,4 +1,5 @@
-import { config, spotifyReady } from './config.js';
+import { config, divaReady, spotifyReady } from './config.js';
+import * as diva from './diva.js';
 import { getPlayerState } from './spotify.js';
 import { resolveTrack } from './ytdlp.js';
 import * as voice from './voice.js';
@@ -28,7 +29,9 @@ export function startSyncLoop(client) {
   pollTimer = setInterval(() => {
     poll(client).catch((error) => console.error('[sync] poll loop error:', error.message));
   }, config.spotifyPollMs);
-  console.log(`[sync] Watching Spotify playback every ${config.spotifyPollMs} ms.`);
+  console.log(
+    `[sync] Watching Spotify playback every ${config.spotifyPollMs} ms (backend: ${divaReady ? 'diva' : 'local'}).`
+  );
 }
 
 async function poll(client) {
@@ -60,8 +63,8 @@ async function applyState(client, guildId, session, state) {
 
   if (!state) {
     if (session.lastIsPlaying) {
-      voice.pause(guildId);
       session.lastIsPlaying = false;
+      await pausePlayback(guildId);
     }
     return;
   }
@@ -73,7 +76,9 @@ async function applyState(client, guildId, session, state) {
     if (playStateChanged) {
       session.lastIsPlaying = state.isPlaying;
       if (state.isPlaying) {
-        if (!voice.hasCurrent(guildId)) {
+        if (divaReady) {
+          await diva.play(guildId);
+        } else if (!voice.hasCurrent(guildId)) {
           try {
             await startSpotifyTrack(guild, voiceChannel, state);
           } catch (error) {
@@ -84,7 +89,7 @@ async function applyState(client, guildId, session, state) {
           voice.resume(guildId);
         }
       } else {
-        voice.pause(guildId);
+        await pausePlayback(guildId);
       }
     }
     return;
@@ -94,7 +99,7 @@ async function applyState(client, guildId, session, state) {
   session.lastIsPlaying = state.isPlaying;
 
   if (!state.isPlaying) {
-    voice.stop(guildId);
+    await stopPlayback(guildId);
     return;
   }
   try {
@@ -105,7 +110,23 @@ async function applyState(client, guildId, session, state) {
   }
 }
 
+async function pausePlayback(guildId) {
+  if (divaReady) await diva.pause(guildId);
+  else voice.pause(guildId);
+}
+
+async function stopPlayback(guildId) {
+  if (divaReady) await diva.stop(guildId);
+  else voice.stop(guildId);
+}
+
 async function startSpotifyTrack(guild, voiceChannel, state) {
+  if (divaReady) {
+    await diva.playNow(guild.id, diva.queryForSpotify(state));
+    console.log(`[sync:${guild.id}] Asked Diva to play "${state.trackName}" (${state.artists.join(', ')})`);
+    return;
+  }
+
   const query = `${state.artists.join(' ')} - ${state.trackName}`;
   const resolved = await resolveTrack(query);
   const track = {

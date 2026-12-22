@@ -136,6 +136,29 @@ sudo yt-dlp -U
 sudo systemctl restart discord-spotify-bot
 ```
 
+## Diva bridge (optional playback backend)
+
+If direct YouTube streaming is blocked from your server (datacenter IP bot-gating), the bot can
+use the **Diva** music bot (`divabot.xyz`) as its playback engine instead. In this mode the VPS bot
+stays the Spotify watcher/controller and forwards every action to Diva through Diva's own
+web-player gateway:
+
+- `/sync on` / `/join` -> asks Diva to join your voice channel
+- Spotify track change -> Diva `play_now` with the Spotify track link (`https://open.spotify.com/track/<id>`)
+- Spotify pause / resume -> Diva `pause` / `play`
+- `/play`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue` are forwarded to Diva (source shown as "Diva")
+
+Setup:
+1. Invite Diva (`911040188325691413`) to your server and make sure it can play in your voice channel.
+2. Log in at `https://divabot.xyz/webplayer` in a normal browser (Discord OAuth).
+3. Copy the `divabot.xyz` cookies (`diva_session=...; __Secure-next-auth.session-token=...`) into
+   `DIVA_COOKIE` in `.env` (keep it secret; never commit it). Optional: `DIVA_BOT_ID`,
+   `DIVA_GATEWAY_URL`.
+4. Restart the bot. `[sync] Watching Spotify playback ... (backend: diva)` confirms Diva mode.
+
+The integration is unofficial and relies on Diva's current web-player protocol, so it may need
+updating if Diva changes it.
+
 ## Configuration reference (`.env`)
 
 | Variable | Default | Notes |

@@ -70,7 +70,9 @@ export async function joinAndPlay(guild, channel) {
   await waitForPipeline();
   if (!pipeline.fill && currentPcm) attachPcm(currentPcm);
   if (!pipeline.fill) {
-    throw new Error('Spotify Connect audio pipeline is not running yet. Check go-librespot logs.');
+    throw new Error(
+      'Spotify Connect audio pipeline is not running yet. Check spotify-headless / parec logs.'
+    );
   }
   stopDrain();
   voice.playStream(guild.id, pipeline.fill);

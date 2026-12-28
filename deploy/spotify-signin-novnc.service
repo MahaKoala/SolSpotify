@@ -1,0 +1,18 @@
+[Unit]
+Description=noVNC/websockify for Spotify one-time sign-in (localhost:6080 only)
+After=spotify-signin-vnc.service
+Requires=spotify-signin-vnc.service
+PartOf=spotify-headless.service
+
+[Service]
+Type=simple
+User=bot
+Group=bot
+Environment=HOME=/opt/discord-spotify-bot/data/spotify-desktop/home
+ExecStart=/usr/bin/websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -34,7 +34,9 @@ export function buildCommands() {
       .addIntegerOption((option) =>
         option.setName('percent').setDescription('Volume from 0 to 100').setRequired(true).setMinValue(0).setMaxValue(100)
       ),
-    new SlashCommandBuilder().setName('reconnect').setDescription('Restart Spotify Connect and rejoin voice if possible'),
+    new SlashCommandBuilder()
+      .setName('reconnect')
+      .setDescription('Restart PulseAudio capture and rejoin voice if possible'),
     new SlashCommandBuilder()
       .setName('spotify')
       .setDescription('Control the SolSpotify Connect speaker')
@@ -154,6 +156,9 @@ async function handleStatus(interaction) {
     `Device: ${connect.deviceName}`,
     `Discord volume: ${Math.round(status.volume * 100)}%`
   ];
+  if (!connect.authenticated) {
+    lines.push('Not signed in: complete the one-time noVNC Spotify login (see README), then retry.');
+  }
   if (connect.authPrompt) {
     lines.push(`Pairing: ${connect.authPrompt.url} (code ${connect.authPrompt.code})`);
   }
@@ -209,9 +214,9 @@ async function handleHelp(interaction) {
     .setColor(0x1db954)
     .setDescription(
       [
-        'This bot is a Spotify Connect speaker. Audio comes straight from Spotify, not YouTube.',
+        'This bot is a Spotify Connect speaker. Audio comes straight from the official Spotify Linux client, not YouTube.',
         '',
-        `1. Pair the VPS once if asked, then select **${config.deviceName}** in the Spotify app.`,
+        `1. Sign in once on the VPS via noVNC (see README), then select the Connect speaker (often **${config.deviceName}** or the hostname).`,
         '2. Join a Discord voice channel and run `/join`.',
         '3. Play, pause, skip, and seek from Spotify. Discord stays in sync with the Connect stream.',
         '',

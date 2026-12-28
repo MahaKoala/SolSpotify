@@ -1,14 +1,15 @@
 [Unit]
 Description=Spotify Connect Discord music bot
-After=network-online.target
-Wants=network-online.target
+After=network-online.target spotify-headless.service
+Wants=network-online.target spotify-headless.service
 
 [Service]
 Type=simple
 User=bot
 WorkingDirectory=/opt/discord-spotify-bot
 EnvironmentFile=/opt/discord-spotify-bot/.env
-Environment=LIBRESPOT_CONFIG_DIR=/opt/discord-spotify-bot/data/go-librespot
+Environment=SPOTIFY_DESKTOP_DIR=/opt/discord-spotify-bot/data/spotify-desktop
+Environment=PULSE_SERVER=unix:/run/spotify-headless/native
 ExecStart=/usr/bin/node src/index.js
 Restart=on-failure
 RestartSec=5
@@ -17,6 +18,8 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/discord-spotify-bot/data
+# Runtime Pulse/D-Bus sockets from spotify-headless.service
+ReadOnlyPaths=/run/spotify-headless
 StateDirectory=solspotify
 
 [Install]

@@ -1,0 +1,18 @@
+[Unit]
+Description=x11vnc for Spotify one-time sign-in (localhost:5900 only)
+After=spotify-headless.service
+Requires=spotify-headless.service
+PartOf=spotify-headless.service
+
+[Service]
+Type=simple
+User=bot
+Group=bot
+Environment=HOME=/opt/discord-spotify-bot/data/spotify-desktop/home
+ExecStart=/usr/bin/x11vnc -display :99 -localhost -rfbport 5900 -nopw -forever -shared -noxdamage -quiet
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

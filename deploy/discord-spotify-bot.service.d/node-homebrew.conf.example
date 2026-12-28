@@ -1,0 +1,12 @@
+# Optional drop-in. Copy to:
+#   /etc/systemd/system/discord-spotify-bot.service.d/node-homebrew.conf
+# only if Node lives under /home (e.g. Homebrew at /home/linuxbrew) and
+# ProtectHome=true would block ExecStart.
+#
+#   sudo mkdir -p /etc/systemd/system/discord-spotify-bot.service.d
+#   sudo cp deploy/discord-spotify-bot.service.d/node-homebrew.conf.example \
+#     /etc/systemd/system/discord-spotify-bot.service.d/node-homebrew.conf
+#   sudo systemctl daemon-reload
+
+[Service]
+ProtectHome=read-only

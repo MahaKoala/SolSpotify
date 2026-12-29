@@ -22,6 +22,9 @@ describe('loadConfig', () => {
       ALLOWED_ROLE_IDS: '9',
       VOLUME: '0.5',
       SPOTIFY_DEVICE_NAME: 'SolSpotify',
+      SPOTIFY_DESKTOP_DIR: '/var/lib/solspotify/spotify-desktop',
+      PULSE_SERVER: 'unix:/run/spotify-headless/native',
+      PULSE_MONITOR_SOURCE: 'solspotify_sink.monitor',
       LIBRESPOT_PATH: '/usr/local/bin/go-librespot',
       LIBRESPOT_CONFIG_DIR: '/var/lib/solspotify',
       LIBRESPOT_API_PORT: '3678',
@@ -33,6 +36,9 @@ describe('loadConfig', () => {
     assert.deepEqual(cfg.allowedRoleIds, ['9']);
     assert.equal(cfg.volume, 0.5);
     assert.equal(cfg.deviceName, 'SolSpotify');
+    assert.equal(cfg.spotifyDesktopDir, '/var/lib/solspotify/spotify-desktop');
+    assert.equal(cfg.pulseServer, 'unix:/run/spotify-headless/native');
+    assert.equal(cfg.pulseMonitorSource, 'solspotify_sink.monitor');
     assert.equal(cfg.librespotPath, '/usr/local/bin/go-librespot');
     assert.equal(cfg.librespotConfigDir, '/var/lib/solspotify');
     assert.equal(cfg.librespotApiPort, 3678);

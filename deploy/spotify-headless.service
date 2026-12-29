@@ -1,0 +1,22 @@
+[Unit]
+Description=Headless official Spotify desktop client (Xvfb + PulseAudio solspotify_sink)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bot
+Group=bot
+RuntimeDirectory=spotify-headless
+RuntimeDirectoryMode=0700
+Environment=APP_DIR=/opt/discord-spotify-bot
+Environment=SPOTIFY_DESKTOP_DIR=/opt/discord-spotify-bot/data/spotify-desktop
+ExecStart=/opt/discord-spotify-bot/deploy/spotify-headless.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

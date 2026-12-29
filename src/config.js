@@ -35,6 +35,12 @@ export function loadConfig(env = process.env) {
     volume: clamp(Number(env.VOLUME ?? 0.8), 0, 1, 0.8),
     deviceName: optional(env, 'SPOTIFY_DEVICE_NAME') ?? 'SolSpotify',
     bitrate: [96, 160, 320].includes(Number(env.SPOTIFY_BITRATE)) ? Number(env.SPOTIFY_BITRATE) : 320,
+    // Desktop Spotify + PulseAudio capture (current backend).
+    spotifyDesktopDir:
+      optional(env, 'SPOTIFY_DESKTOP_DIR') ?? path.join(rootDir, 'data', 'spotify-desktop'),
+    pulseServer: optional(env, 'PULSE_SERVER') ?? 'unix:/run/spotify-headless/native',
+    pulseMonitorSource: optional(env, 'PULSE_MONITOR_SOURCE') ?? 'solspotify_sink.monitor',
+    // Legacy go-librespot settings (unused for playback; kept for older .env files/tests).
     librespotPath: optional(env, 'LIBRESPOT_PATH') ?? 'go-librespot',
     librespotConfigDir: optional(env, 'LIBRESPOT_CONFIG_DIR') ?? path.join(rootDir, 'data', 'go-librespot'),
     librespotApiPort: clamp(Number(env.LIBRESPOT_API_PORT ?? 3678), 1024, 65535, 3678),

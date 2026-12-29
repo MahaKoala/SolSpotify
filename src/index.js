@@ -22,8 +22,10 @@ function checkBinary(label, command, args) {
   return true;
 }
 
-checkBinary('go-librespot', config.librespotPath, ['--help']);
+checkBinary('parec', process.env.PAREC_PATH ?? 'parec', ['--help']);
+checkBinary('playerctl', 'playerctl', ['--version']);
 checkBinary('ffmpeg', config.ffmpegPath, ['-version']);
+
 const dependencyReport = generateDependencyReport();
 logInfo(dependencyReport);
 if (dependencyReport.includes('@snazzah/davey: not found')) {

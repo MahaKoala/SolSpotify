@@ -2,7 +2,7 @@
   "name": "discord-spotify-bot",
   "version": "2.0.0",
   "private": true,
-  "description": "Discord music bot that plays Spotify Connect audio from go-librespot",
+  "description": "Discord music bot that plays Spotify Connect audio from the official Linux desktop client",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
